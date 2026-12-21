@@ -1,0 +1,6 @@
+{
+  "name": "ZOvi Food Delivery",
+  "description": "Fast food delivery, curated local restaurants, live order tracking, and instant Android mobile app installation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
