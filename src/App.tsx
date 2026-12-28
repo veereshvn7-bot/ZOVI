@@ -7,7 +7,7 @@ import {
   User,
   WifiOff,
 } from 'lucide-react';
-import { DEFAULT_ADDRESSES, RESTAURANTS } from './constants/restaurants';
+import { DEFAULT_ADDRESSES, MERCHANT_UPI_ID, RESTAURANTS } from './constants/restaurants';
 import {
   AppTab,
   AuthUser,
@@ -17,6 +17,7 @@ import {
   OrderRecord,
   OrderStage,
   PortalKey,
+  PricingSettings,
   Restaurant,
   SavedAddress,
   TableBooking,
@@ -125,6 +126,15 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
     enforced: true,
     zones: [{ ...DEFAULT_DELIVERY_ZONE, updatedAt: Date.now() }],
   });
+  const [pricingSettings, setPricingSettings] = useState<PricingSettings>({
+    deliveryFee: 35,
+    freeDeliveryThreshold: 499,
+    platformFee: 6,
+    otherFee: 0,
+    otherFeeLabel: 'Packaging & Handling',
+    riderBasePayout: 30,
+  });
+  const [merchantUpiId, setMerchantUpiId] = useState<string>(MERCHANT_UPI_ID);
   const [selectedAddressId, setSelectedAddressId] = useState<string>(() =>
     readStorage('zovi_selected_address', DEFAULT_ADDRESSES[0].id)
   );
@@ -140,6 +150,8 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAddressOpen, setIsAddressOpen] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [justPlacedOrderId, setJustPlacedOrderId] = useState<string | null>(null);
+  const [whatsappAutoSent, setWhatsappAutoSent] = useState(false);
   const [pendingSwitchItem, setPendingSwitchItem] = useState<{
     item: MenuItem;
     restaurantName: string;
@@ -188,6 +200,12 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
       }
       if (data?.ok && data.locationSettings && Array.isArray(data.locationSettings.zones)) {
         setLocationSettings(data.locationSettings);
+      }
+      if (data?.ok && data.pricingSettings && typeof data.pricingSettings === 'object') {
+        setPricingSettings(data.pricingSettings);
+      }
+      if (data?.ok && typeof data.merchantUpiId === 'string' && data.merchantUpiId.trim()) {
+        setMerchantUpiId(data.merchantUpiId.trim());
       }
     } catch {
       // Keep cached/default catalog when offline
@@ -366,7 +384,6 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
   };
 
   const handlePlaceOrder = async (payload: {
-    promoCode?: string;
     discount: number;
     deliveryFee: number;
     platformFee: number;
@@ -374,6 +391,7 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
     total: number;
     paymentMethod: 'UPI' | 'Card';
     utrNumber?: string;
+    customerUpiId?: string;
     instructions: string;
   }) => {
     if (cart.length === 0) return;
@@ -386,10 +404,10 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
         headers: authHeaders(true),
         body: JSON.stringify({
           items: cart,
-          promoCode: payload.promoCode,
           tip: payload.tip,
           paymentMethod: payload.paymentMethod,
           utrNumber: payload.utrNumber,
+          customerUpiId: payload.customerUpiId,
           instructions: payload.instructions,
           address: selectedAddress,
         }),
@@ -400,6 +418,8 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
         return;
       }
       setOrders((prev) => [data.order, ...prev]);
+      setJustPlacedOrderId(data.order.id);
+      setWhatsappAutoSent(Boolean(data.whatsappAutoSent));
       playZoviOrderChime(true);
       setCart([]);
       setIsCartOpen(false);
@@ -606,6 +626,8 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
         ) : activeTab === 'orders' ? (
           <OrdersView
             orders={orders}
+            justPlacedOrderId={justPlacedOrderId}
+            whatsappAutoSent={whatsappAutoSent}
             onReorder={handleReorder}
             onAdvanceStage={handleAdvanceOrderStage}
             onBrowseRestaurants={() => navigateTab('delivery')}
@@ -712,6 +734,8 @@ const CustomerPortal: React.FC<CustomerPortalProps> = ({ onNavigatePortal }) => 
         onClearCart={() => setCart([])}
         selectedAddress={selectedAddress}
         locationSettings={locationSettings}
+        pricingSettings={pricingSettings}
+        merchantUpiId={merchantUpiId}
         onOpenAddressModal={() => setIsAddressOpen(true)}
         onPlaceOrder={(p) => void handlePlaceOrder(p)}
       />

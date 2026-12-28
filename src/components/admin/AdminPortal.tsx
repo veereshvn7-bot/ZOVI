@@ -15,6 +15,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MessageCircle,
   Pencil,
   Plus,
   ReceiptText,
@@ -50,6 +51,10 @@ import {
   stopZoviRingLoop,
   unlockZoviAudio,
 } from '../../utils/zoviSound';
+import {
+  buildWhatsAppDeepLink,
+  formatOrderWhatsAppMessage,
+} from '../../utils/whatsapp';
 import { FoodImage } from '../FoodImage';
 import { PortalFooterLinks } from '../PortalFooterLinks';
 import { VegBadge } from '../VegBadge';
@@ -83,6 +88,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+
+  // Forgot PIN / Passcode recovery state
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetContact, setResetContact] = useState('');
+  const [resetOtpSent, setResetOtpSent] = useState(false);
+  const [resetOtp, setResetOtp] = useState('');
+  const [resetPreviewOtp, setResetPreviewOtp] = useState<string | null>(null);
+  const [resetNewPin, setResetNewPin] = useState('');
+  const [resetConfirmPin, setResetConfirmPin] = useState('');
+  const [resetCooldown, setResetCooldown] = useState(0);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [newAdminPin, setNewAdminPin] = useState('');
+  const [savingAdminPin, setSavingAdminPin] = useState(false);
 
   const [section, setSection] = useState<AdminSection>('overview');
   const [data, setData] = useState<AdminOverview | null>(null);
@@ -121,6 +140,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
   const [editStoreImage, setEditStoreImage] = useState('');
   const [editStoreName, setEditStoreName] = useState('');
   const [editStoreArea, setEditStoreArea] = useState('');
+  const [editStorePrice, setEditStorePrice] = useState('');
+  const [editStoreMins, setEditStoreMins] = useState('');
+  const [editStoreOffer, setEditStoreOffer] = useState('');
   const [savingStoreId, setSavingStoreId] = useState<string | null>(null);
 
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
@@ -156,6 +178,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
       return true;
     }
   });
+  const [bankUpiInput, setBankUpiInput] = useState('');
+  const [savingBankUpi, setSavingBankUpi] = useState(false);
+  const [deliveryFeeInput, setDeliveryFeeInput] = useState('35');
+  const [freeThresholdInput, setFreeThresholdInput] = useState('499');
+  const [platformFeeInput, setPlatformFeeInput] = useState('6');
+  const [otherFeeInput, setOtherFeeInput] = useState('0');
+  const [otherFeeLabelInput, setOtherFeeLabelInput] = useState('Packaging & Handling');
+  const [riderBaseInput, setRiderBaseInput] = useState('30');
+  const [savingPricing, setSavingPricing] = useState(false);
+  const pricingLoadedRef = useRef(false);
   const [sound24x7, setSound24x7] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('zovi_admin_24x7_sound');
@@ -269,6 +301,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
     } else {
       setSoundEnabled(true);
       soundEnabledRef.current = true;
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+        void Notification.requestPermission().catch(() => {});
+      }
       if (ringingOrderId) {
         startZoviRingLoop(2200);
       } else {
@@ -284,6 +319,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
     setSound24x7(next);
     sound24x7Ref.current = next;
     if (next) {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+        void Notification.requestPermission().catch(() => {});
+      }
       silencedOrderIdsRef.current.clear();
       const pending = dataRef.current?.orders.find((o) => o.paymentStatus === 'pending_verification');
       if (pending) {
@@ -354,9 +392,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
       }
       const overview = json as AdminOverview;
       setData(overview);
+      if (overview.integrations?.merchantUpiId) {
+        setBankUpiInput((prev) => prev || overview.integrations!.merchantUpiId);
+      }
+      if (overview.pricingSettings && !pricingLoadedRef.current) {
+        pricingLoadedRef.current = true;
+        setDeliveryFeeInput(String(overview.pricingSettings.deliveryFee));
+        setFreeThresholdInput(String(overview.pricingSettings.freeDeliveryThreshold));
+        setPlatformFeeInput(String(overview.pricingSettings.platformFee));
+        setOtherFeeInput(String(overview.pricingSettings.otherFee));
+        setOtherFeeLabelInput(overview.pricingSettings.otherFeeLabel || 'Packaging & Handling');
+        setRiderBaseInput(String(overview.pricingSettings.riderBasePayout));
+      }
 
       if (Array.isArray(overview.orders)) {
         let triggerOrderId: string | null = null;
+        let isFreshArrival = false;
         if (seenOrderIdsRef.current === null) {
           seenOrderIdsRef.current = new Set(overview.orders.map((o) => o.id));
           if (sound24x7Ref.current) {
@@ -372,6 +423,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
           overview.orders.forEach((o) => seenOrderIdsRef.current!.add(o.id));
           if (newOrders.length > 0) {
             triggerOrderId = newOrders[0].id;
+            isFreshArrival = true;
             silencedOrderIdsRef.current.delete(triggerOrderId);
           } else if (sound24x7Ref.current) {
             const unverified = overview.orders.find(
@@ -385,6 +437,24 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
           setRingingOrderId(triggerOrderId);
           if (soundEnabledRef.current) {
             startZoviRingLoop(2200);
+          }
+          if (
+            isFreshArrival &&
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted'
+          ) {
+            const freshOrder = overview.orders.find((o) => o.id === triggerOrderId);
+            try {
+              new Notification(`New ZOvi Order #${triggerOrderId}`, {
+                body: freshOrder
+                  ? `₹${freshOrder.total} · ${freshOrder.restaurantName} · Tap to verify payment`
+                  : 'New customer order received — tap to verify payment',
+                icon: '/pwa-192x192.png',
+              });
+            } catch {
+              // Ignore restricted notification environments
+            }
           }
         } else if (!isTestRingingRef.current) {
           const hasAnyPending = overview.orders.some(
@@ -428,9 +498,163 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
     void fetchOverview();
     const timer = window.setInterval(() => {
       void fetchOverview();
-    }, 6000);
+    }, 2500);
     return () => window.clearInterval(timer);
   }, [authenticated, fetchOverview]);
+
+  const handleSaveBankUpi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = bankUpiInput.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/.test(cleaned)) {
+      showNotice('Enter a valid Bank UPI ID (e.g. 8050006069@upi)');
+      return;
+    }
+    setSavingBankUpi(true);
+    try {
+      const res = await fetch('/api/admin/payment-settings', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: authHeaders(),
+        body: JSON.stringify({ merchantUpiId: cleaned }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        showNotice(json.error || 'Could not update Bank UPI ID');
+        return;
+      }
+      setBankUpiInput(json.merchantUpiId);
+      showNotice(`Bank UPI ID updated to ${json.merchantUpiId} — live on all QR codes`);
+      void fetchOverview();
+    } catch {
+      showNotice('Network error while updating Bank UPI ID');
+    } finally {
+      setSavingBankUpi(false);
+    }
+  };
+
+  useEffect(() => {
+    if (resetCooldown <= 0) return;
+    const t = window.setTimeout(() => setResetCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resetCooldown]);
+
+  const handleRequestPinResetOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    unlockZoviAudio();
+    setResetError(null);
+    if (!resetContact.trim()) {
+      setResetError('Enter owner mobile number or owner email.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      const res = await fetch('/api/admin/forgot-pin/request', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOvi-App',
+        },
+        body: JSON.stringify({ contact: resetContact.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        setResetError(json.error || 'Could not send reset OTP.');
+        if (json.retryAfterSec) setResetCooldown(Number(json.retryAfterSec));
+        return;
+      }
+      setResetOtpSent(true);
+      setResetCooldown(30);
+      setResetPreviewOtp(json.previewOtp || null);
+    } catch {
+      setResetError('Network error while requesting OTP.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleConfirmPinReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    unlockZoviAudio();
+    setResetError(null);
+    if (!/^\d{6}$/.test(resetOtp.trim())) {
+      setResetError('Enter the 6-digit recovery OTP.');
+      return;
+    }
+    if (resetNewPin.trim().length < 6) {
+      setResetError('New PIN / Passcode must be at least 6 characters.');
+      return;
+    }
+    if (resetNewPin !== resetConfirmPin) {
+      setResetError('New PINs do not match.');
+      return;
+    }
+    setResetBusy(true);
+    try {
+      const res = await fetch('/api/admin/forgot-pin/reset', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'ZOvi-App',
+        },
+        body: JSON.stringify({
+          contact: resetContact.trim(),
+          otp: resetOtp.trim(),
+          newPasscode: resetNewPin.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        setResetError(json.error || 'Could not reset Admin PIN.');
+        return;
+      }
+      setAdminToken(json.token || '');
+      setNeedsSetup(false);
+      setAuthenticated(true);
+      setForgotMode(false);
+      setResetOtpSent(false);
+      setResetOtp('');
+      setResetPreviewOtp(null);
+      setResetNewPin('');
+      setResetConfirmPin('');
+      setPasscodeInput('');
+      showNotice('Admin PIN updated — welcome back');
+    } catch {
+      setResetError('Network error while resetting PIN.');
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleChangeAdminPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newAdminPin.trim();
+    if (cleaned.length < 6 || cleaned.length > 64) {
+      showNotice('Admin PIN / Passcode must be at least 6 characters');
+      return;
+    }
+    setSavingAdminPin(true);
+    try {
+      const res = await fetch('/api/admin/change-passcode', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders(),
+        body: JSON.stringify({ newPasscode: cleaned }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        showNotice(json.error || 'Could not update Admin PIN');
+        return;
+      }
+      setNewAdminPin('');
+      showNotice('Admin PIN / Passcode updated successfully');
+    } catch {
+      showNotice('Network error while updating Admin PIN');
+    } finally {
+      setSavingAdminPin(false);
+    }
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -674,6 +898,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
     setEditingStoreId(rest.id);
     setEditStoreName(rest.name);
     setEditStoreArea(rest.area);
+    setEditStorePrice(String(rest.priceForOne));
+    setEditStoreMins(String(rest.deliveryMins));
+    setEditStoreOffer(rest.offerHeadline || '');
     setEditStoreImage(rest.image || '');
   };
 
@@ -687,21 +914,55 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
         body: JSON.stringify({
           name: editStoreName.trim(),
           area: editStoreArea.trim(),
+          priceForOne: Number(editStorePrice) || undefined,
+          deliveryMins: Number(editStoreMins) || undefined,
+          offerHeadline: editStoreOffer.trim() || undefined,
           image: editStoreImage.trim(),
         }),
       });
       const json = await res.json();
       if (!res.ok || !json.ok) {
-        showNotice(json.error || 'Could not update store photo');
+        showNotice(json.error || 'Could not update store details');
         return;
       }
-      showNotice('Store updated live');
+      showNotice('Store & pricing rate updated live');
       setEditingStoreId(null);
       void fetchOverview();
     } catch {
       showNotice('Network error while saving store');
     } finally {
       setSavingStoreId(null);
+    }
+  };
+
+  const handleSavePricingSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPricing(true);
+    try {
+      const res = await fetch('/api/admin/pricing-settings', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          deliveryFee: Number(deliveryFeeInput || 0),
+          freeDeliveryThreshold: Number(freeThresholdInput || 0),
+          platformFee: Number(platformFeeInput || 0),
+          otherFee: Number(otherFeeInput || 0),
+          otherFeeLabel: otherFeeLabelInput.trim() || 'Packaging & Handling',
+          riderBasePayout: Number(riderBaseInput || 0),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        showNotice(json.error || 'Could not save billing rates');
+        return;
+      }
+      showNotice('Delivery Charges, Platform Fee & Rider Payout updated live');
+      void fetchOverview();
+    } catch {
+      showNotice('Network error while saving pricing settings');
+    } finally {
+      setSavingPricing(false);
     }
   };
 
@@ -1088,76 +1349,260 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
             <div>
               <h1 className="text-xl font-extrabold text-[#0F172A]">ZOvi Admin Portal</h1>
               <p className="text-xs text-slate-500">
-                {needsSetup
-                  ? 'First-time setup · Claim your admin passcode'
-                  : 'Authorized operations access only'}
+                {forgotMode
+                  ? 'Owner OTP verification · Reset Admin PIN'
+                  : needsSetup
+                    ? 'First-time setup · Claim your admin passcode'
+                    : 'Authorized operations access only'}
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleAuthSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="admin-passcode" className="block text-xs font-bold text-slate-700 mb-1.5">
-                {needsSetup ? 'Create Admin Passcode' : 'Admin Passcode'}
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  id="admin-passcode"
-                  type="password"
-                  required
-                  minLength={needsSetup ? 6 : 1}
-                  value={passcodeInput}
-                  onChange={(e) => {
-                    setPasscodeInput(e.target.value);
-                    setAuthError(null);
-                  }}
-                  placeholder={needsSetup ? 'Minimum 6 characters' : 'Enter admin passcode'}
-                  className="w-full h-11 pl-10 pr-4 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
-                />
-              </div>
-            </div>
+          {forgotMode ? (
+            !resetOtpSent ? (
+              <form onSubmit={(e) => void handleRequestPinResetOtp(e)} className="space-y-4">
+                <div>
+                  <label htmlFor="admin-reset-contact" className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Registered Owner Mobile or Email
+                  </label>
+                  <input
+                    id="admin-reset-contact"
+                    type="text"
+                    required
+                    value={resetContact}
+                    onChange={(e) => {
+                      setResetContact(e.target.value);
+                      setResetError(null);
+                    }}
+                    placeholder="e.g. 8050006069 or owner email"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Enter the business owner mobile number or support email to receive a 6-digit reset OTP.
+                  </p>
+                </div>
 
-            {needsSetup && (
+                {resetError && (
+                  <p className="text-xs font-semibold text-[#DC2626]" role="alert">
+                    {resetError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-[#E23744] hover:bg-[#CB202D] text-white font-bold text-sm transition-colors disabled:opacity-60"
+                >
+                  {resetBusy ? 'Sending OTP...' : 'Send Reset OTP'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMode(false);
+                    setResetError(null);
+                  }}
+                  className="w-full min-h-[40px] text-xs font-bold text-slate-600 hover:text-[#0F172A]"
+                >
+                  ← Back to Passcode Sign In
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={(e) => void handleConfirmPinReset(e)} className="space-y-3.5">
+                {resetPreviewOtp && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-bold text-[#16A34A]">ZOvi Instant OTP</p>
+                      <p className="text-base font-extrabold font-mono tracking-widest text-[#0F172A]">
+                        {resetPreviewOtp}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setResetOtp(resetPreviewOtp)}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#16A34A] text-white text-xs font-bold"
+                    >
+                      Tap to Autofill
+                    </button>
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="admin-reset-otp" className="block text-xs font-bold text-slate-700 mb-1">
+                    6-Digit Recovery OTP
+                  </label>
+                  <input
+                    id="admin-reset-otp"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={resetOtp}
+                    onChange={(e) => {
+                      setResetOtp(e.target.value.replace(/\D/g, ''));
+                      setResetError(null);
+                    }}
+                    placeholder="Enter 6-digit OTP"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-mono font-bold tracking-widest text-[#0F172A] focus:outline-none focus:border-[#E23744]"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="admin-reset-new-pin" className="block text-xs font-bold text-slate-700 mb-1">
+                    New Admin PIN / Passcode (min 6 chars)
+                  </label>
+                  <input
+                    id="admin-reset-new-pin"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={resetNewPin}
+                    onChange={(e) => {
+                      setResetNewPin(e.target.value);
+                      setResetError(null);
+                    }}
+                    placeholder="Enter new PIN / passcode"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="admin-reset-confirm-pin" className="block text-xs font-bold text-slate-700 mb-1">
+                    Confirm New PIN / Passcode
+                  </label>
+                  <input
+                    id="admin-reset-confirm-pin"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={resetConfirmPin}
+                    onChange={(e) => {
+                      setResetConfirmPin(e.target.value);
+                      setResetError(null);
+                    }}
+                    placeholder="Re-enter new PIN / passcode"
+                    className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
+                  />
+                </div>
+
+                {resetError && (
+                  <p className="text-xs font-semibold text-[#DC2626]" role="alert">
+                    {resetError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition-colors disabled:opacity-60"
+                >
+                  {resetBusy ? 'Resetting PIN...' : 'Reset PIN & Open Admin'}
+                </button>
+
+                <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                  <button
+                    type="button"
+                    disabled={resetCooldown > 0 || resetBusy}
+                    onClick={() => void handleRequestPinResetOtp()}
+                    className="font-bold text-[#E23744] disabled:text-slate-400"
+                  >
+                    {resetCooldown > 0 ? `Resend OTP in ${resetCooldown}s` : 'Resend OTP'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetOtpSent(false);
+                      setForgotMode(false);
+                      setResetError(null);
+                    }}
+                    className="font-semibold text-slate-600 hover:text-[#0F172A]"
+                  >
+                    Back to Sign In
+                  </button>
+                </div>
+              </form>
+            )
+          ) : (
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
               <div>
-                <label htmlFor="admin-passcode-confirm" className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Confirm Passcode
-                </label>
-                <input
-                  id="admin-passcode-confirm"
-                  type="password"
-                  required
-                  value={confirmPasscode}
-                  onChange={(e) => {
-                    setConfirmPasscode(e.target.value);
-                    setAuthError(null);
-                  }}
-                  placeholder="Re-enter passcode"
-                  className="w-full h-11 px-4 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
-                />
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="admin-passcode" className="block text-xs font-bold text-slate-700">
+                    {needsSetup ? 'Create Admin Passcode' : 'Admin Passcode'}
+                  </label>
+                  {!needsSetup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForgotMode(true);
+                        setResetOtpSent(false);
+                        setResetError(null);
+                        setAuthError(null);
+                      }}
+                      className="text-xs font-bold text-[#E23744] hover:underline"
+                    >
+                      Forgot PIN?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="admin-passcode"
+                    type="password"
+                    required
+                    minLength={needsSetup ? 6 : 1}
+                    value={passcodeInput}
+                    onChange={(e) => {
+                      setPasscodeInput(e.target.value);
+                      setAuthError(null);
+                    }}
+                    placeholder={needsSetup ? 'Minimum 6 characters' : 'Enter admin passcode'}
+                    className="w-full h-11 pl-10 pr-4 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
+                  />
+                </div>
               </div>
-            )}
 
-            {authError && (
-              <p className="text-xs font-semibold text-[#DC2626]" role="alert">
-                {authError}
-              </p>
-            )}
+              {needsSetup && (
+                <div>
+                  <label htmlFor="admin-passcode-confirm" className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Confirm Passcode
+                  </label>
+                  <input
+                    id="admin-passcode-confirm"
+                    type="password"
+                    required
+                    value={confirmPasscode}
+                    onChange={(e) => {
+                      setConfirmPasscode(e.target.value);
+                      setAuthError(null);
+                    }}
+                    placeholder="Re-enter passcode"
+                    className="w-full h-11 px-4 rounded-xl border border-slate-200 text-sm text-[#0F172A] focus:outline-none focus:border-[#E23744]"
+                  />
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={authSubmitting}
-              className="w-full min-h-[44px] rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition-colors disabled:opacity-60"
-            >
-              {authSubmitting
-                ? 'Please wait...'
-                : needsSetup
-                  ? 'Set Passcode & Open Admin'
-                  : 'Sign In to Admin'}
-            </button>
-          </form>
+              {authError && (
+                <p className="text-xs font-semibold text-[#DC2626]" role="alert">
+                  {authError}
+                </p>
+              )}
 
-          {needsSetup && (
+              <button
+                type="submit"
+                disabled={authSubmitting}
+                className="w-full min-h-[44px] rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-bold text-sm transition-colors disabled:opacity-60"
+              >
+                {authSubmitting
+                  ? 'Please wait...'
+                  : needsSetup
+                    ? 'Set Passcode & Open Admin'
+                    : 'Sign In to Admin'}
+              </button>
+            </form>
+          )}
+
+          {needsSetup && !forgotMode && (
             <p className="mt-4 text-[11px] text-slate-500 leading-relaxed">
               This one-time setup stores your passcode securely as a salted hash on the server and locks setup immediately. You can also configure <code className="font-mono text-slate-700">ADMIN_PASSCODE</code> in environment secrets.
             </p>
@@ -1516,6 +1961,58 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                       </div>
                     ))}
                   </div>
+                  <form
+                    onSubmit={(e) => void handleSaveBankUpi(e)}
+                    className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2.5"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <label htmlFor="admin-bank-upi" className="block text-[11px] font-bold text-[#0F172A] mb-1">
+                        Bank-Linked Merchant UPI ID (for Customer QR &amp; Direct Bank Credit)
+                      </label>
+                      <input
+                        id="admin-bank-upi"
+                        type="text"
+                        value={bankUpiInput}
+                        onChange={(e) => setBankUpiInput(e.target.value.toLowerCase())}
+                        placeholder="e.g. 8050006069@upi"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono font-bold text-[#0F172A]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingBankUpi}
+                      className="min-h-[36px] sm:mt-5 px-4 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white text-xs font-bold shrink-0 disabled:opacity-60"
+                    >
+                      {savingBankUpi ? 'Saving...' : 'Save Bank UPI'}
+                    </button>
+                  </form>
+
+                  <form
+                    onSubmit={(e) => void handleChangeAdminPin(e)}
+                    className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2.5"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <label htmlFor="admin-change-pin" className="block text-[11px] font-bold text-[#0F172A] mb-1">
+                        Change Admin PIN / Passcode (min 6 characters)
+                      </label>
+                      <input
+                        id="admin-change-pin"
+                        type="password"
+                        minLength={6}
+                        value={newAdminPin}
+                        onChange={(e) => setNewAdminPin(e.target.value)}
+                        placeholder="Enter new Admin PIN / Passcode"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs text-[#0F172A]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingAdminPin}
+                      className="min-h-[36px] sm:mt-5 px-4 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold shrink-0 disabled:opacity-60"
+                    >
+                      {savingAdminPin ? 'Updating...' : 'Update Admin PIN'}
+                    </button>
+                  </form>
                 </section>
               )}
 
@@ -1673,6 +2170,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                           <td className="py-3.5 px-4 text-right font-bold tabular-nums whitespace-nowrap space-y-1">
                             <p>₹{o.total}</p>
                             <p className="text-[11px] font-normal text-slate-500">{o.paymentMethod}</p>
+                            {o.customerUpiId && (
+                              <p className="text-[10px] font-mono text-emerald-700">{o.customerUpiId}</p>
+                            )}
                             {o.utrNumber && (
                               <p className="text-[10px] font-mono text-slate-600">{o.utrNumber}</p>
                             )}
@@ -1709,6 +2209,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                                 </button>
                               </div>
                             )}
+                            {o.customerPhone && (
+                              <div className="flex justify-end pt-1">
+                                <a
+                                  href={buildWhatsAppDeepLink(
+                                    o.customerPhone,
+                                    formatOrderWhatsAppMessage(o)
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[28px] px-2.5 rounded-md bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-[#16A34A] text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <MessageCircle className="w-3 h-3" />
+                                  WhatsApp
+                                </a>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1728,7 +2244,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                     Food &amp; Grocery Stores ({data.restaurants.length})
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Tap any store&apos;s <strong>Items</strong> button to change prices, MRP, units, or upload new photos.
+                    Edit dish pricing, delivery charges, platform fee, packaging charges, and store photos below.
                   </p>
                 </div>
                 <button
@@ -1740,6 +2256,112 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                   {showAddRestaurant ? 'Close' : 'Add Store'}
                 </button>
               </div>
+
+              {/* Global Delivery Charges, Platform Fee & Other Billing Charges Editor */}
+              <form
+                onSubmit={(e) => void handleSavePricingSettings(e)}
+                className="bg-white rounded-xl border border-slate-200 p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-extrabold text-[#0F172A]">
+                      Delivery Charges, Platform Fee &amp; Order Billing Settings
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Changes apply live to Customer Cart, Checkout Bill, and Rider Earnings.
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingPricing}
+                    className="min-h-[36px] px-4 rounded-lg bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold"
+                  >
+                    {savingPricing ? 'Saving...' : 'Save Fee Rates'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                      Delivery Charge (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      value={deliveryFeeInput}
+                      onChange={(e) => setDeliveryFeeInput(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                      Free Delivery Above (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5000}
+                      value={freeThresholdInput}
+                      onChange={(e) => setFreeThresholdInput(e.target.value)}
+                      placeholder="0 = always charge"
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                      Platform Fee (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={platformFeeInput}
+                      onChange={(e) => setPlatformFeeInput(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                      Other Charge (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      value={otherFeeInput}
+                      onChange={(e) => setOtherFeeInput(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                      Other Charge Label
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={otherFeeLabelInput}
+                      onChange={(e) => setOtherFeeLabelInput(e.target.value)}
+                      placeholder="Packaging & Handling"
+                      className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-emerald-700 mb-1">
+                      Rider Payout / Trip (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      value={riderBaseInput}
+                      onChange={(e) => setRiderBaseInput(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-lg border border-emerald-300 bg-emerald-50/40 text-xs font-bold text-[#16A34A] tabular-nums"
+                    />
+                  </div>
+                </div>
+              </form>
 
               {showAddRestaurant && (
                 <form
@@ -1883,7 +2505,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                             className="min-h-[36px] px-3 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
                           >
                             <ImagePlus className="w-3.5 h-3.5" />
-                            Edit Photo
+                            Edit Store &amp; Rate
                           </button>
                           <button
                             type="button"
@@ -1944,11 +2566,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
 
                       {editingStore && (
                         <div className="border-t border-slate-200 bg-slate-50 p-4 space-y-3">
-                          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                          <div className="flex flex-col sm:flex-row sm:items-start gap-3">
                             <div className="w-20 h-16 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
                               <FoodImage src={editStoreImage} alt={editStoreName} className="w-full h-full object-cover" />
                             </div>
-                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-2">
                               <input
                                 value={editStoreName}
                                 onChange={(e) => setEditStoreName(e.target.value)}
@@ -1962,10 +2584,34 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                                 className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
                               />
                               <input
+                                type="number"
+                                min={10}
+                                max={10000}
+                                value={editStorePrice}
+                                onChange={(e) => setEditStorePrice(e.target.value)}
+                                placeholder="Rate / Price for one ₹"
+                                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-bold tabular-nums"
+                              />
+                              <input
+                                type="number"
+                                min={10}
+                                max={90}
+                                value={editStoreMins}
+                                onChange={(e) => setEditStoreMins(e.target.value)}
+                                placeholder="Delivery mins"
+                                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
+                              />
+                              <input
+                                value={editStoreOffer}
+                                onChange={(e) => setEditStoreOffer(e.target.value)}
+                                placeholder="Offer label (e.g. 20% OFF)"
+                                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                              />
+                              <input
                                 value={editStoreImage}
                                 onChange={(e) => setEditStoreImage(e.target.value)}
                                 placeholder="Image URL or upload below"
-                                className="sm:col-span-2 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                                className="sm:col-span-3 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
                               />
                             </div>
                           </div>
@@ -1999,7 +2645,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                                 onClick={() => void handleSaveStoreEdit(rest.id)}
                                 className="min-h-[38px] px-4 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-60"
                               >
-                                {savingStoreId === rest.id ? 'Saving...' : 'Save Photo'}
+                                {savingStoreId === rest.id ? 'Saving...' : 'Save Store'}
                               </button>
                             </div>
                           </div>
@@ -2147,13 +2793,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                                             <FoodImage src={editItemImage} alt={editItemName} className="w-full h-full object-cover" />
                                           </div>
                                           <div className="flex-1 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                            <input
-                                              value={editItemName}
-                                              onChange={(e) => setEditItemName(e.target.value)}
-                                              placeholder="Item name"
-                                              className="col-span-2 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
-                                            />
+                                            <div className="col-span-2">
+                                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                                Dish / Item Name
+                                              </label>
+                                              <input
+                                                value={editItemName}
+                                                onChange={(e) => setEditItemName(e.target.value)}
+                                                placeholder="Item name"
+                                                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                                              />
+                                            </div>
                                             <div>
+                                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                                Dish Price (₹)
+                                              </label>
                                               <input
                                                 type="number"
                                                 min={1}
@@ -2165,6 +2819,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                                               />
                                             </div>
                                             <div>
+                                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                                MRP (₹)
+                                              </label>
                                               <input
                                                 type="number"
                                                 min={0}
@@ -2175,32 +2832,49 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ onNavigatePortal }) =>
                                                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs tabular-nums"
                                               />
                                             </div>
-                                            <input
-                                              value={editItemUnit}
-                                              onChange={(e) => setEditItemUnit(e.target.value)}
-                                              placeholder="Unit (e.g. 1 kg)"
-                                              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
-                                            />
-                                            <input
-                                              value={editItemCategory}
-                                              onChange={(e) => setEditItemCategory(e.target.value)}
-                                              placeholder="Category"
-                                              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
-                                            />
-                                            <select
-                                              value={editItemVeg}
-                                              onChange={(e) => setEditItemVeg(e.target.value as VegType)}
-                                              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
-                                            >
-                                              <option value="veg">Veg</option>
-                                              <option value="non-veg">Non-Veg</option>
-                                            </select>
-                                            <input
-                                              value={editItemImage}
-                                              onChange={(e) => setEditItemImage(e.target.value)}
-                                              placeholder="Image URL or upload"
-                                              className="col-span-2 sm:col-span-4 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
-                                            />
+                                            <div>
+                                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                                Unit / Weight
+                                              </label>
+                                              <input
+                                                value={editItemUnit}
+                                                onChange={(e) => setEditItemUnit(e.target.value)}
+                                                placeholder="Unit (e.g. 1 kg)"
+                                                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                                              />
+                                            </div>
+                                            <div>
+                                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                                Category
+                                              </label>
+                                              <input
+                                                value={editItemCategory}
+                                                onChange={(e) => setEditItemCategory(e.target.value)}
+                                                placeholder="Category"
+                                                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                                              />
+                                            </div>
+                                            <div>
+                                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                                                Veg / Non-Veg
+                                              </label>
+                                              <select
+                                                value={editItemVeg}
+                                                onChange={(e) => setEditItemVeg(e.target.value as VegType)}
+                                                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
+                                              >
+                                                <option value="veg">Veg</option>
+                                                <option value="non-veg">Non-Veg</option>
+                                              </select>
+                                            </div>
+                                            <div className="col-span-2 sm:col-span-4">
+                                              <input
+                                                value={editItemImage}
+                                                onChange={(e) => setEditItemImage(e.target.value)}
+                                                placeholder="Image URL or upload"
+                                                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                                              />
+                                            </div>
                                           </div>
                                         </div>
 

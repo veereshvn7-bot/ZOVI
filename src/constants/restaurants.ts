@@ -13,31 +13,6 @@ export const CUISINE_CATEGORIES = [
   { id: 'Desserts', label: 'Desserts', subtitle: 'Mithai & Sweets' },
 ] as const;
 
-export const PROMO_CODES = [
-  {
-    code: 'ZOVI100',
-    title: 'Flat ₹100 off on orders above ₹299',
-    minOrder: 299,
-    discountType: 'flat' as const,
-    value: 100,
-  },
-  {
-    code: 'TRYNEW',
-    title: '20% off up to ₹80 on your order',
-    minOrder: 199,
-    discountType: 'percent' as const,
-    value: 20,
-    maxDiscount: 80,
-  },
-  {
-    code: 'FREEDEL',
-    title: 'Zero delivery fee on orders above ₹149',
-    minOrder: 149,
-    discountType: 'free_delivery' as const,
-    value: 0,
-  },
-];
-
 export const DEFAULT_ADDRESSES: SavedAddress[] = [
   {
     id: 'addr-jewargi',
@@ -83,7 +58,7 @@ export const RESTAURANTS: Restaurant[] = [
     "area": "Indiranagar",
     "pureVeg": false,
     "offerHeadline": "FLAT ₹100 OFF",
-    "offerSubtext": "above ₹299 · Use ZOVI100",
+    "offerSubtext": "on royal combos above ₹299",
     "image": "/src/assets/images/dish_hyderabadi_biryani_1796887524973.jpg",
     "diningDiscount": "20% OFF on Total Bill",
     "diningHighlights": [
@@ -240,7 +215,7 @@ export const RESTAURANTS: Restaurant[] = [
     "area": "100 Feet Road",
     "pureVeg": false,
     "offerHeadline": "20% OFF",
-    "offerSubtext": "up to ₹80 · Use TRYNEW",
+    "offerSubtext": "on signature curries",
     "image": "/src/assets/images/dish_butter_chicken_naan_1796887522461.jpg",
     "diningDiscount": "25% OFF via ZOvi Dining",
     "diningHighlights": [

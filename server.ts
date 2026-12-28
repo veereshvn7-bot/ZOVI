@@ -2,13 +2,13 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   DEFAULT_ADDRESSES,
   MERCHANT_UPI_ID,
-  PROMO_CODES,
   RESTAURANTS,
 } from './src/constants/restaurants.ts';
 import type {
@@ -21,6 +21,7 @@ import type {
   OrderRecord,
   OrderStage,
   PaymentStatus,
+  PricingSettings,
   Restaurant,
   RiderApprovalStatus,
   RiderProfile,
@@ -34,6 +35,11 @@ import {
   checkDeliveryServiceability,
   isValidCoordinate,
 } from './src/utils/location.ts';
+import {
+  MERCHANT_WHATSAPP_PHONE,
+  formatOrderWhatsAppMessage,
+  normalizeWhatsAppDigits,
+} from './src/utils/whatsapp.ts';
 
 dotenv.config();
 
@@ -131,8 +137,21 @@ interface PersistedState {
   customers: AuthUser[];
   riders: StoredRiderRecord[];
   claimedAdminCredential: SecretHash | null;
+  adminCredentialOverridesEnv?: boolean;
   locationSettings?: LocationSettings;
+  pricingSettings?: PricingSettings;
+  riderBase30Migrated?: boolean;
+  merchantUpiId?: string;
 }
+
+const DEFAULT_PRICING_SETTINGS: PricingSettings = {
+  deliveryFee: 35,
+  freeDeliveryThreshold: 499,
+  platformFee: 6,
+  otherFee: 0,
+  otherFeeLabel: 'Packaging & Handling',
+  riderBasePayout: 30,
+};
 
 const otpStore = new Map<string, OtpEntry>();
 const customerByPhone = new Map<string, AuthUser>();
@@ -146,6 +165,10 @@ let restaurantStore: Restaurant[] = RESTAURANTS.map((r) => ({
 let orderStore: OrderRecord[] = [];
 let bookingStore: TableBooking[] = [];
 let claimedAdminCredential: SecretHash | null = null;
+let adminCredentialOverridesEnv = false;
+let merchantUpiId = MERCHANT_UPI_ID;
+let riderBase30Migrated = false;
+let pricingSettings: PricingSettings = { ...DEFAULT_PRICING_SETTINGS };
 let locationSettings: LocationSettings = {
   enforced: true,
   zones: [{ ...DEFAULT_DELIVERY_ZONE, updatedAt: Date.now() }],
@@ -210,7 +233,11 @@ function schedulePersist(): void {
         customers: Array.from(customerByPhone.values()),
         riders: Array.from(riderByEmail.values()),
         claimedAdminCredential,
+        adminCredentialOverridesEnv,
         locationSettings,
+        pricingSettings,
+        riderBase30Migrated,
+        merchantUpiId,
       };
       const tmpPath = `${DATA_FILE}.${process.pid}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(snapshot), 'utf8');
@@ -356,10 +383,10 @@ function seedOperationalData() {
       subtotal: 389,
       deliveryFee: 35,
       platformFee: 6,
-      discount: 100,
-      tip: 20,
-      total: 350,
-      riderPayout: 55,
+      discount: 0,
+      tip: 0,
+      total: 430,
+      riderPayout: 30,
       paymentMethod: 'UPI',
       merchantUpiId: MERCHANT_UPI_ID,
       address: DEFAULT_ADDRESSES[0],
@@ -438,10 +465,10 @@ function seedOperationalData() {
       subtotal: 298,
       deliveryFee: 35,
       platformFee: 6,
-      discount: 60,
-      tip: 20,
-      total: 299,
-      riderPayout: 55,
+      discount: 0,
+      tip: 0,
+      total: 339,
+      riderPayout: 30,
       paymentMethod: 'UPI',
       merchantUpiId: MERCHANT_UPI_ID,
       address: DEFAULT_ADDRESSES[0],
@@ -515,6 +542,7 @@ function hydrateState() {
       }
       if (parsed.claimedAdminCredential?.salt && parsed.claimedAdminCredential?.hashHex) {
         claimedAdminCredential = parsed.claimedAdminCredential;
+        adminCredentialOverridesEnv = !!parsed.adminCredentialOverridesEnv;
       }
       if (parsed.locationSettings && Array.isArray(parsed.locationSettings.zones)) {
         const validZones = parsed.locationSettings.zones.filter(
@@ -535,6 +563,71 @@ function hydrateState() {
               : [{ ...DEFAULT_DELIVERY_ZONE, updatedAt: Date.now() }],
         };
       }
+      if (typeof parsed.merchantUpiId === 'string') {
+        const cleanUpi = normalizeUpiId(parsed.merchantUpiId);
+        if (cleanUpi) merchantUpiId = cleanUpi;
+      }
+      if (parsed.pricingSettings && typeof parsed.pricingSettings === 'object') {
+        const ps = parsed.pricingSettings;
+        pricingSettings = {
+          deliveryFee:
+            Number.isFinite(Number(ps.deliveryFee)) && Number(ps.deliveryFee) >= 0
+              ? Math.min(500, Math.floor(Number(ps.deliveryFee)))
+              : DEFAULT_PRICING_SETTINGS.deliveryFee,
+          freeDeliveryThreshold:
+            Number.isFinite(Number(ps.freeDeliveryThreshold)) && Number(ps.freeDeliveryThreshold) >= 0
+              ? Math.min(5000, Math.floor(Number(ps.freeDeliveryThreshold)))
+              : DEFAULT_PRICING_SETTINGS.freeDeliveryThreshold,
+          platformFee:
+            Number.isFinite(Number(ps.platformFee)) && Number(ps.platformFee) >= 0
+              ? Math.min(200, Math.floor(Number(ps.platformFee)))
+              : DEFAULT_PRICING_SETTINGS.platformFee,
+          otherFee:
+            Number.isFinite(Number(ps.otherFee)) && Number(ps.otherFee) >= 0
+              ? Math.min(500, Math.floor(Number(ps.otherFee)))
+              : DEFAULT_PRICING_SETTINGS.otherFee,
+          otherFeeLabel:
+            typeof ps.otherFeeLabel === 'string' && ps.otherFeeLabel.trim()
+              ? ps.otherFeeLabel.trim().slice(0, 40)
+              : DEFAULT_PRICING_SETTINGS.otherFeeLabel,
+          riderBasePayout:
+            Number.isFinite(Number(ps.riderBasePayout)) && Number(ps.riderBasePayout) >= 0
+              ? Math.min(1000, Math.floor(Number(ps.riderBasePayout)))
+              : DEFAULT_PRICING_SETTINGS.riderBasePayout,
+        };
+      }
+      riderBase30Migrated = !!parsed.riderBase30Migrated;
+      if (!riderBase30Migrated) {
+        let changed = false;
+        const deltaByRider = new Map<string, number>();
+        orderStore = orderStore.map((o) => {
+          if (o.riderPayout === 55) {
+            changed = true;
+            if (o.stage === 'delivered' && o.riderId) {
+              deltaByRider.set(o.riderId, (deltaByRider.get(o.riderId) || 0) + 25);
+            }
+            return { ...o, riderPayout: 30 };
+          }
+          return o;
+        });
+        for (const [riderId, delta] of deltaByRider.entries()) {
+          const r = riderById.get(riderId);
+          if (r) {
+            r.totalEarnings = Math.max(0, r.totalEarnings - delta);
+            indexRider(r);
+            changed = true;
+          }
+        }
+        for (const r of riderById.values()) {
+          if (r.totalEarnings === 55) {
+            r.totalEarnings = 30;
+            indexRider(r);
+            changed = true;
+          }
+        }
+        riderBase30Migrated = true;
+        if (changed) schedulePersist();
+      }
       if (riderById.size === 0) {
         seedOperationalData();
         schedulePersist();
@@ -544,6 +637,7 @@ function hydrateState() {
   } catch (err) {
     console.warn('Could not load saved state, reseeding:', err);
   }
+  riderBase30Migrated = true;
   seedOperationalData();
   schedulePersist();
 }
@@ -562,6 +656,13 @@ function normalizeGmail(input: unknown): string | null {
   const email = input.trim().toLowerCase();
   if (!/^[a-z0-9._%+-]+@gmail\.com$/.test(email)) return null;
   return email;
+}
+
+function normalizeUpiId(input: unknown): string | undefined {
+  if (typeof input !== 'string') return undefined;
+  const cleaned = input.trim().toLowerCase();
+  if (!/^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/.test(cleaned)) return undefined;
+  return cleaned;
 }
 
 function cleanEnvSecret(value: string | undefined): string {
@@ -588,14 +689,22 @@ function isSmtpConfigured(): boolean {
   return !!(cleanEnvSecret(process.env.SMTP_USER) && cleanEnvSecret(process.env.SMTP_PASS));
 }
 
+function isWhatsAppCloudConfigured(): boolean {
+  return !!(
+    cleanEnvSecret(process.env.WHATSAPP_CLOUD_TOKEN) &&
+    cleanEnvSecret(process.env.WHATSAPP_PHONE_NUMBER_ID)
+  );
+}
+
 function getIntegrationReadiness(): IntegrationReadiness {
   const configured = getSmsProvider();
   return {
     adminPasscodeConfigured: !!process.env.ADMIN_PASSCODE?.trim() || !!claimedAdminCredential,
     smsProvider: smsFallbackActive ? 'preview' : configured,
     smtpConfigured: isSmtpConfigured(),
+    whatsappConfigured: isWhatsAppCloudConfigured(),
     deliveryZoneActive: locationSettings.enforced && locationSettings.zones.some((z) => z.active),
-    merchantUpiId: MERCHANT_UPI_ID,
+    merchantUpiId,
   };
 }
 
@@ -787,6 +896,58 @@ async function sendDutyPinEmail(
       emailNote: 'SMTP email failed — check SMTP_USER/SMTP_PASS App Password or send manually.',
     };
   }
+}
+
+async function sendOrderWhatsAppNotification(
+  order: OrderRecord,
+  trigger: 'placed' | 'rider_assigned' | 'on_the_way'
+): Promise<{ sent: boolean; mode: 'cloud_api' | 'deep_link' }> {
+  const token = cleanEnvSecret(process.env.WHATSAPP_CLOUD_TOKEN);
+  const phoneNumberId = cleanEnvSecret(process.env.WHATSAPP_PHONE_NUMBER_ID);
+  if (!token || !phoneNumberId) {
+    return { sent: false, mode: 'deep_link' };
+  }
+
+  const headerNote =
+    trigger === 'rider_assigned'
+      ? 'Rider Assigned Update!'
+      : trigger === 'on_the_way'
+        ? 'Your ZOvi Order is On the Way!'
+        : 'Order Received on ZOvi!';
+
+  const body = `${headerNote}\n\n${formatOrderWhatsAppMessage(order)}`;
+  const recipients = new Set<string>();
+  const customerDigits = normalizeWhatsAppDigits(order.customerPhone);
+  const merchantDigits = normalizeWhatsAppDigits(
+    process.env.WHATSAPP_MERCHANT_PHONE || MERCHANT_WHATSAPP_PHONE
+  );
+  if (customerDigits) recipients.add(customerDigits);
+  if (trigger === 'placed' && merchantDigits) recipients.add(merchantDigits);
+
+  let anySent = false;
+  for (const to of recipients) {
+    try {
+      const res = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to,
+          type: 'text',
+          text: { preview_url: false, body },
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (res.ok) anySent = true;
+    } catch {
+      // Non-blocking fallback to in-app wa.me links
+    }
+  }
+
+  return { sent: anySent, mode: 'cloud_api' };
 }
 
 function normalizeUtr(input: unknown): string | null {
@@ -1053,8 +1214,9 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       ok: true,
-      merchantUpiId: MERCHANT_UPI_ID,
+      merchantUpiId,
       locationSettings,
+      pricingSettings,
       restaurants: restaurantStore,
     });
   });
@@ -1237,7 +1399,7 @@ async function startServer() {
     res.json({ ok: true, orders: myOrders });
   });
 
-  app.post('/api/orders', orderLimiter, verifyRequestOrigin, (req: Request, res: Response) => {
+  app.post('/api/orders', orderLimiter, verifyRequestOrigin, async (req: Request, res: Response) => {
     const user = getAuthenticatedCustomer(req);
     if (!user) {
       res.status(401).json({ ok: false, error: 'Please verify OTP to place your order.' });
@@ -1256,10 +1418,11 @@ async function startServer() {
 
     // Require valid UTR / UPI reference for UPI orders so Admin verifies payment before dispatch
     const normalizedUtr = normalizeUtr(req.body?.utrNumber);
+    const customerUpiId = normalizeUpiId(req.body?.customerUpiId);
     if (rawMethod === 'UPI' && !normalizedUtr) {
       res.status(400).json({
         ok: false,
-        error: 'Please enter the 8–22 digit UPI Transaction / UTR Reference Number after paying 8050006069@upi.',
+        error: `Please enter the 8–22 digit UPI Transaction / UTR Reference Number after paying ${merchantUpiId}.`,
       });
       return;
     }
@@ -1323,27 +1486,18 @@ async function startServer() {
       return;
     }
 
-    const baseDelivery = subtotal >= 499 ? 0 : 35;
-    const platformFee = 6;
+    const deliveryFee =
+      pricingSettings.freeDeliveryThreshold > 0 && subtotal >= pricingSettings.freeDeliveryThreshold
+        ? 0
+        : pricingSettings.deliveryFee;
+    const platformFee = pricingSettings.platformFee;
+    const otherFee = pricingSettings.otherFee;
+    const otherFeeLabel = pricingSettings.otherFeeLabel;
     const rawTip = Number(req.body?.tip || 0);
     const tip = [0, 20, 30, 50].includes(rawTip) ? rawTip : 0;
+    const discount = 0;
 
-    let discount = 0;
-    let deliveryFee = baseDelivery;
-    let appliedCode: string | undefined;
-    const reqPromo = typeof req.body?.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
-    const promo = PROMO_CODES.find((p) => p.code === reqPromo);
-    if (promo && subtotal >= promo.minOrder) {
-      appliedCode = promo.code;
-      if (promo.discountType === 'flat') discount = promo.value;
-      else if (promo.discountType === 'percent') {
-        discount = Math.min(Math.round((subtotal * promo.value) / 100), promo.maxDiscount ?? 80);
-      } else if (promo.discountType === 'free_delivery') {
-        deliveryFee = 0;
-      }
-    }
-
-    const total = Math.max(0, subtotal + deliveryFee + platformFee + tip - discount);
+    const total = Math.max(0, subtotal + deliveryFee + platformFee + otherFee + tip);
     const rawAddr = req.body?.address as Partial<SavedAddress> | undefined;
     const addrLat =
       rawAddr?.lat !== undefined && rawAddr?.lat !== null ? Number(rawAddr.lat) : undefined;
@@ -1395,17 +1549,18 @@ async function startServer() {
       subtotal,
       deliveryFee,
       platformFee,
+      ...(otherFee > 0 ? { otherFee, otherFeeLabel } : {}),
       discount,
       tip,
       total,
-      riderPayout: 35 + tip,
+      riderPayout: pricingSettings.riderBasePayout + tip,
       paymentMethod: rawMethod,
-      merchantUpiId: rawMethod === 'UPI' ? MERCHANT_UPI_ID : undefined,
+      merchantUpiId: rawMethod === 'UPI' ? merchantUpiId : undefined,
+      ...(rawMethod === 'UPI' && customerUpiId ? { customerUpiId } : {}),
       paymentStatus: 'pending_verification',
       utrNumber: normalizedUtr || (rawMethod === 'Card' ? 'CARD-PENDING' : undefined),
       address,
       instructions,
-      promoCode: appliedCode,
       createdAt: Date.now(),
       estimatedMins: restaurant.deliveryMins,
       stage: 'confirmed',
@@ -1416,7 +1571,8 @@ async function startServer() {
 
     orderStore.unshift(newOrder);
     schedulePersist();
-    res.status(201).json({ ok: true, order: newOrder });
+    const waStatus = await sendOrderWhatsAppNotification(newOrder, 'placed');
+    res.status(201).json({ ok: true, order: newOrder, whatsappAutoSent: waStatus.sent });
   });
 
   app.get('/api/bookings/mine', (req: Request, res: Response) => {
@@ -1681,7 +1837,14 @@ async function startServer() {
     const completed = orderStore.filter(
       (o) => o.stage === 'delivered' && o.riderId === rider.id
     );
-    res.json({ ok: true, rider: toPublicRider(rider), available, active, completed });
+    res.json({
+      ok: true,
+      rider: toPublicRider(rider),
+      riderBasePayout: pricingSettings.riderBasePayout,
+      available,
+      active,
+      completed,
+    });
   });
 
   app.post('/api/partner/orders/:id/accept', verifyRequestOrigin, (req: Request, res: Response) => {
@@ -1720,6 +1883,7 @@ async function startServer() {
     order.riderPhone = rider.phone;
     if (order.stage === 'confirmed') order.stage = 'preparing';
     schedulePersist();
+    void sendOrderWhatsAppNotification(order, 'rider_assigned');
     res.json({ ok: true, order });
   });
 
@@ -1749,7 +1913,7 @@ async function startServer() {
     order.stage = nextStage;
     if (nextStage === 'delivered' && !wasDelivered) {
       order.deliveredAt = Date.now();
-      const payout = order.riderPayout ?? 35 + order.tip;
+      const payout = order.riderPayout ?? pricingSettings.riderBasePayout + order.tip;
       rider.completedDeliveries += 1;
       rider.totalEarnings += payout;
       indexRider(rider);
@@ -1761,6 +1925,72 @@ async function startServer() {
   // ==========================================================
   // 3. ADMIN AUTH & MANAGEMENT ROUTES (PASSCODE UNCHANGED + RIDER PIN APPROVAL)
   // ==========================================================
+  function resolveAdminRecoveryContact(
+    rawInput: unknown
+  ): { kind: 'phone' | 'email'; value: string; otpKey: string } | null {
+    if (typeof rawInput !== 'string') return null;
+    const trimmed = rawInput.trim();
+    if (!trimmed) return null;
+
+    const allowedPhones = new Set<string>();
+    const envPhone = normalizePhone(process.env.ADMIN_RECOVERY_PHONE);
+    if (envPhone) allowedPhones.add(envPhone);
+    const merchantPrefix = merchantUpiId.split('@')[0];
+    const merchantPhone = normalizePhone(merchantPrefix);
+    if (merchantPhone) allowedPhones.add(merchantPhone);
+    const defaultMerchantPhone = normalizePhone(MERCHANT_UPI_ID.split('@')[0]);
+    if (defaultMerchantPhone) allowedPhones.add(defaultMerchantPhone);
+
+    const asPhone = normalizePhone(trimmed);
+    if (asPhone && allowedPhones.has(asPhone)) {
+      return { kind: 'phone', value: asPhone, otpKey: `admin-reset:phone:${asPhone}` };
+    }
+
+    const allowedEmails = new Set<string>(['zovifooddelivery99@gmail.com', 'veereshvn7@gmail.com']);
+    const envEmail = process.env.ADMIN_RECOVERY_EMAIL?.trim().toLowerCase();
+    if (envEmail) allowedEmails.add(envEmail);
+    const smtpUser = process.env.SMTP_USER?.trim().toLowerCase();
+    if (smtpUser) allowedEmails.add(smtpUser);
+
+    const asEmail = trimmed.toLowerCase();
+    if (allowedEmails.has(asEmail)) {
+      return { kind: 'email', value: asEmail, otpKey: `admin-reset:email:${asEmail}` };
+    }
+    return null;
+  }
+
+  async function sendAdminResetEmail(email: string, otp: string): Promise<boolean> {
+    if (!isSmtpConfigured()) return false;
+    try {
+      const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+      const port = Number(process.env.SMTP_PORT || 465);
+      const user = process.env.SMTP_USER!.trim();
+      const pass = process.env.SMTP_PASS!.trim();
+      const from = process.env.SMTP_FROM?.trim() || `ZOvi Food Delivery <${user}>`;
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure: port === 465,
+        auth: { user, pass },
+      });
+      await transporter.sendMail({
+        from,
+        to: email,
+        subject: 'ZOvi Admin — Your Passcode Reset OTP',
+        text: `Your ZOvi Admin PIN reset OTP is: ${otp}. It expires in 5 minutes.`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="color:#E23744;margin:0 0 8px;">ZOvi Admin Security</h2>
+          <p style="color:#475569;font-size:14px;">Use this 6-digit OTP to reset your Admin Passcode:</p>
+          <div style="margin:18px 0;padding:14px;background:#f8fafc;border-radius:10px;text-align:center;font-size:28px;font-weight:800;letter-spacing:8px;color:#0F172A;font-family:monospace;">${otp}</div>
+          <p style="color:#64748b;font-size:12px;">Valid for 5 minutes. Ignore if you did not request this.</p>
+        </div>`,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   app.get('/api/admin/status', (req: Request, res: Response) => {
     const envPasscodeSet = !!(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
     const needsSetup = !envPasscodeSet && !claimedAdminCredential;
@@ -1768,7 +1998,7 @@ async function startServer() {
       ok: true,
       authenticated: isAdminAuthenticated(req),
       needsSetup,
-      envManaged: envPasscodeSet,
+      envManaged: envPasscodeSet && !adminCredentialOverridesEnv,
     });
   });
 
@@ -1784,6 +2014,7 @@ async function startServer() {
       return;
     }
     claimedAdminCredential = hashSecret(passcode);
+    adminCredentialOverridesEnv = false;
     schedulePersist();
     const token = signSessionToken('admin_root', 'admin', 'admin');
     setRoleCookie(res, ADMIN_COOKIE, token);
@@ -1799,7 +2030,9 @@ async function startServer() {
 
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
     let valid = false;
-    if (envPasscode) {
+    if (claimedAdminCredential && (adminCredentialOverridesEnv || !envPasscode)) {
+      valid = verifySecret(passcode, claimedAdminCredential.salt, claimedAdminCredential.hashHex);
+    } else if (envPasscode) {
       const a = Buffer.from(passcode, 'utf8');
       const b = Buffer.from(envPasscode, 'utf8');
       valid = a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -1811,13 +2044,154 @@ async function startServer() {
     }
 
     if (!valid) {
-      res.status(401).json({ ok: false, error: 'Incorrect admin passcode.' });
+      res.status(401).json({ ok: false, error: 'Incorrect admin passcode. Use Forgot PIN to reset.' });
       return;
     }
 
     const token = signSessionToken('admin_root', 'admin', 'admin');
     setRoleCookie(res, ADMIN_COOKIE, token);
     res.json({ ok: true, token });
+  });
+
+  app.post('/api/admin/forgot-pin/request', authLimiter, verifyRequestOrigin, async (req: Request, res: Response) => {
+    const resolved = resolveAdminRecoveryContact(req.body?.contact);
+    if (!resolved) {
+      res.status(403).json({
+        ok: false,
+        error: 'Enter the registered owner mobile number or owner email to reset Admin PIN.',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const prev = otpStore.get(resolved.otpKey);
+    if (prev && now - prev.lastSentAt < RESEND_COOLDOWN_MS) {
+      const waitSec = Math.ceil((RESEND_COOLDOWN_MS - (now - prev.lastSentAt)) / 1000);
+      res.status(429).json({
+        ok: false,
+        error: `Please wait ${waitSec}s before requesting another OTP.`,
+        retryAfterSec: waitSec,
+      });
+      return;
+    }
+
+    const withinWindow = prev && now - prev.windowStart < 15 * 60 * 1000;
+    const nextCount = withinWindow ? prev.requestCount + 1 : 1;
+    if (nextCount > 6) {
+      res.status(429).json({ ok: false, error: 'Too many OTP requests. Try again in a few minutes.' });
+      return;
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const salt = crypto.randomBytes(16).toString('hex');
+    otpStore.set(resolved.otpKey, {
+      salt,
+      hashHex: hashOtp(otp, salt),
+      expiresAt: now + OTP_TTL_MS,
+      lastSentAt: now,
+      attempts: 0,
+      requestCount: nextCount,
+      windowStart: withinWindow ? prev.windowStart : now,
+    });
+
+    if (resolved.kind === 'phone') {
+      const smsResult = await sendSmsOtp(resolved.value, otp);
+      if (smsResult.provider !== 'preview' && !smsResult.sent) {
+        otpStore.delete(resolved.otpKey);
+        res.status(502).json({
+          ok: false,
+          error: smsResult.error || 'Could not send reset OTP SMS. Please try again.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        kind: 'phone',
+        deliveryMode: smsResult.provider === 'preview' ? 'preview' : 'sms',
+        ...(smsResult.provider === 'preview' ? { previewOtp: otp } : {}),
+      });
+      return;
+    }
+
+    const emailed = await sendAdminResetEmail(resolved.value, otp);
+    res.json({
+      ok: true,
+      kind: 'email',
+      deliveryMode: emailed ? 'email' : 'preview',
+      ...(!emailed ? { previewOtp: otp } : {}),
+    });
+  });
+
+  app.post('/api/admin/forgot-pin/reset', authLimiter, verifyRequestOrigin, (req: Request, res: Response) => {
+    const resolved = resolveAdminRecoveryContact(req.body?.contact);
+    const rawOtp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPasscode = typeof req.body?.newPasscode === 'string' ? req.body.newPasscode.trim() : '';
+
+    if (!resolved) {
+      res.status(403).json({ ok: false, error: 'Invalid owner recovery contact.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(rawOtp)) {
+      res.status(400).json({ ok: false, error: 'Enter the 6-digit recovery OTP.' });
+      return;
+    }
+    if (newPasscode.length < 6 || newPasscode.length > 64) {
+      res.status(400).json({ ok: false, error: 'New Admin PIN / Passcode must be 6 to 64 characters.' });
+      return;
+    }
+
+    const entry = otpStore.get(resolved.otpKey);
+    if (!entry) {
+      res.status(400).json({ ok: false, error: 'No active reset OTP. Request a new code first.' });
+      return;
+    }
+    if (Date.now() > entry.expiresAt) {
+      otpStore.delete(resolved.otpKey);
+      res.status(400).json({ ok: false, error: 'Reset OTP expired. Request a new code.' });
+      return;
+    }
+
+    const candidateHash = hashOtp(rawOtp, entry.salt);
+    const a = Buffer.from(candidateHash, 'hex');
+    const b = Buffer.from(entry.hashHex, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      entry.attempts += 1;
+      if (entry.attempts >= MAX_OTP_ATTEMPTS) {
+        otpStore.delete(resolved.otpKey);
+        res.status(429).json({ ok: false, error: 'Maximum OTP attempts reached. Request a new code.' });
+        return;
+      }
+      res.status(401).json({
+        ok: false,
+        error: `Incorrect OTP. ${MAX_OTP_ATTEMPTS - entry.attempts} attempts left.`,
+      });
+      return;
+    }
+
+    otpStore.delete(resolved.otpKey);
+    claimedAdminCredential = hashSecret(newPasscode);
+    adminCredentialOverridesEnv = true;
+    schedulePersist();
+
+    const token = signSessionToken('admin_root', 'admin', 'admin');
+    setRoleCookie(res, ADMIN_COOKIE, token);
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/admin/change-passcode', verifyRequestOrigin, (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required.' });
+      return;
+    }
+    const newPasscode = typeof req.body?.newPasscode === 'string' ? req.body.newPasscode.trim() : '';
+    if (newPasscode.length < 6 || newPasscode.length > 64) {
+      res.status(400).json({ ok: false, error: 'New Admin PIN / Passcode must be 6 to 64 characters.' });
+      return;
+    }
+    claimedAdminCredential = hashSecret(newPasscode);
+    adminCredentialOverridesEnv = true;
+    schedulePersist();
+    res.json({ ok: true });
   });
 
   app.post('/api/admin/logout', verifyRequestOrigin, (_req: Request, res: Response) => {
@@ -1855,6 +2229,7 @@ async function startServer() {
       customers,
       bookings: bookingStore,
       locationSettings,
+      pricingSettings,
       integrations: getIntegrationReadiness(),
     });
   });
@@ -1907,7 +2282,7 @@ async function startServer() {
         if (order.riderId) {
           const rider = riderById.get(order.riderId);
           if (rider) {
-            const payout = order.riderPayout ?? 35 + order.tip;
+            const payout = order.riderPayout ?? pricingSettings.riderBasePayout + order.tip;
             rider.completedDeliveries += 1;
             rider.totalEarnings += payout;
             indexRider(rider);
@@ -1916,6 +2291,7 @@ async function startServer() {
       }
     }
 
+    let riderAssignedNow = false;
     if (typeof req.body?.riderId === 'string') {
       if (!req.body.riderId) {
         order.riderId = '';
@@ -1928,6 +2304,7 @@ async function startServer() {
         }
         const rider = riderById.get(req.body.riderId);
         if (rider) {
+          riderAssignedNow = order.riderId !== rider.id;
           order.riderId = rider.id;
           order.riderName = rider.name || rider.email;
           order.riderPhone = rider.phone;
@@ -1936,6 +2313,11 @@ async function startServer() {
     }
 
     schedulePersist();
+    if (riderAssignedNow) {
+      void sendOrderWhatsAppNotification(order, 'rider_assigned');
+    } else if (req.body?.stage === 'on_the_way') {
+      void sendOrderWhatsAppNotification(order, 'on_the_way');
+    }
     res.json({ ok: true, order });
   });
 
@@ -2403,6 +2785,79 @@ async function startServer() {
     res.json({ ok: true, locationSettings });
   });
 
+  app.patch('/api/admin/payment-settings', verifyRequestOrigin, (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required.' });
+      return;
+    }
+    const nextUpi = normalizeUpiId(req.body?.merchantUpiId);
+    if (!nextUpi) {
+      res.status(400).json({
+        ok: false,
+        error: 'Enter a valid bank-linked UPI ID (e.g. 8050006069@upi or name@okicici).',
+      });
+      return;
+    }
+    merchantUpiId = nextUpi;
+    schedulePersist();
+    res.json({ ok: true, merchantUpiId });
+  });
+
+  app.patch('/api/admin/pricing-settings', verifyRequestOrigin, (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required.' });
+      return;
+    }
+
+    const parseNonNeg = (val: unknown, fallback: number, max: number) => {
+      if (val === undefined) return fallback;
+      const n = Math.floor(Number(val));
+      if (!Number.isFinite(n) || n < 0 || n > max) return null;
+      return n;
+    };
+
+    const nextDeliveryFee = parseNonNeg(req.body?.deliveryFee, pricingSettings.deliveryFee, 500);
+    const nextThreshold = parseNonNeg(
+      req.body?.freeDeliveryThreshold,
+      pricingSettings.freeDeliveryThreshold,
+      5000
+    );
+    const nextPlatformFee = parseNonNeg(req.body?.platformFee, pricingSettings.platformFee, 200);
+    const nextOtherFee = parseNonNeg(req.body?.otherFee, pricingSettings.otherFee, 500);
+    const nextRiderBase = parseNonNeg(
+      req.body?.riderBasePayout,
+      pricingSettings.riderBasePayout,
+      1000
+    );
+
+    if (
+      nextDeliveryFee === null ||
+      nextThreshold === null ||
+      nextPlatformFee === null ||
+      nextOtherFee === null ||
+      nextRiderBase === null
+    ) {
+      res.status(400).json({ ok: false, error: 'Enter valid non-negative rupee amounts.' });
+      return;
+    }
+
+    const nextOtherLabel =
+      typeof req.body?.otherFeeLabel === 'string' && req.body.otherFeeLabel.trim()
+        ? req.body.otherFeeLabel.trim().slice(0, 40)
+        : pricingSettings.otherFeeLabel;
+
+    pricingSettings = {
+      deliveryFee: nextDeliveryFee,
+      freeDeliveryThreshold: nextThreshold,
+      platformFee: nextPlatformFee,
+      otherFee: nextOtherFee,
+      otherFeeLabel: nextOtherLabel,
+      riderBasePayout: nextRiderBase,
+    };
+    schedulePersist();
+    res.json({ ok: true, pricingSettings });
+  });
+
   // Safe API 404 handler
   app.use('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ ok: false, error: 'API endpoint not found.' });
@@ -2416,11 +2871,18 @@ async function startServer() {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   // Vite / Static SPA fallback for /, /admin, /partner
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2442,7 +2904,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`ZOvi strong 3-Portal server running on http://0.0.0.0:${PORT}`);
   });
 }

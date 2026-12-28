@@ -87,6 +87,15 @@ export interface LocationSettings {
   zones: DeliveryZone[];
 }
 
+export interface PricingSettings {
+  deliveryFee: number;
+  freeDeliveryThreshold: number;
+  platformFee: number;
+  otherFee: number;
+  otherFeeLabel: string;
+  riderBasePayout: number;
+}
+
 export type OrderStage = 'confirmed' | 'preparing' | 'on_the_way' | 'delivered';
 export type PaymentStatus = 'pending_verification' | 'verified' | 'rejected';
 
@@ -103,12 +112,15 @@ export interface OrderRecord {
   subtotal: number;
   deliveryFee: number;
   platformFee: number;
+  otherFee?: number;
+  otherFeeLabel?: string;
   discount: number;
   tip: number;
   total: number;
   riderPayout?: number;
   paymentMethod: 'UPI' | 'Card';
   merchantUpiId?: string;
+  customerUpiId?: string;
   paymentStatus?: PaymentStatus;
   utrNumber?: string;
   paymentVerifiedAt?: number;
@@ -174,6 +186,7 @@ export interface IntegrationReadiness {
   adminPasscodeConfigured: boolean;
   smsProvider: 'msg91' | 'twilio' | 'preview';
   smtpConfigured: boolean;
+  whatsappConfigured?: boolean;
   deliveryZoneActive: boolean;
   merchantUpiId: string;
 }
@@ -196,5 +209,6 @@ export interface AdminOverview {
   customers: AuthUser[];
   bookings: TableBooking[];
   locationSettings?: LocationSettings;
+  pricingSettings?: PricingSettings;
   integrations?: IntegrationReadiness;
 }

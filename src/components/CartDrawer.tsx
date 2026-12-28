@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { Check, CheckCircle2, Copy, CreditCard, ExternalLink, MapPin, Minus, Plus, Smartphone, Tag, X } from 'lucide-react';
-import { MERCHANT_UPI_ID, MERCHANT_UPI_NAME, PROMO_CODES } from '../constants/restaurants';
-import { AuthUser, CartItem, LocationSettings, SavedAddress } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, CreditCard, Download, ExternalLink, MapPin, Minus, Plus, QrCode, Smartphone, X } from 'lucide-react';
+import QRCode from 'qrcode';
+import { MERCHANT_UPI_ID, MERCHANT_UPI_NAME } from '../constants/restaurants';
+import { AuthUser, CartItem, LocationSettings, PricingSettings, SavedAddress } from '../types';
 import { checkDeliveryServiceability } from '../utils/location';
 import { VegBadge } from './VegBadge';
 
@@ -15,9 +16,10 @@ interface CartDrawerProps {
   onClearCart: () => void;
   selectedAddress: SavedAddress;
   locationSettings?: LocationSettings | null;
+  pricingSettings?: PricingSettings | null;
+  merchantUpiId?: string;
   onOpenAddressModal: () => void;
   onPlaceOrder: (payload: {
-    promoCode?: string;
     discount: number;
     deliveryFee: number;
     platformFee: number;
@@ -25,6 +27,7 @@ interface CartDrawerProps {
     total: number;
     paymentMethod: 'UPI' | 'Card';
     utrNumber?: string;
+    customerUpiId?: string;
     instructions: string;
   }) => void;
 }
@@ -39,22 +42,29 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onClearCart,
   selectedAddress,
   locationSettings,
+  pricingSettings,
+  merchantUpiId,
   onOpenAddressModal,
   onPlaceOrder,
 }) => {
-  const [selectedPromo, setSelectedPromo] = useState<string>('ZOVI100');
   const [instructions, setInstructions] = useState('');
-  const [tip, setTip] = useState<number>(20);
+  const [tip, setTip] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'Card'>('UPI');
+  const [customerUpiId, setCustomerUpiId] = useState('');
   const [utrNumber, setUtrNumber] = useState('');
   const [upiCopied, setUpiCopied] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
+  const activeMerchantUpiId = (merchantUpiId || MERCHANT_UPI_ID).trim();
   const cleanUtr = utrNumber.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const cleanCustomerUpi = customerUpiId.trim().toLowerCase();
+  const isCustomerUpiValid =
+    !cleanCustomerUpi || /^[a-z0-9._-]{2,64}@[a-z0-9]{2,32}$/.test(cleanCustomerUpi);
   const isUtrValid = paymentMethod !== 'UPI' || (cleanUtr.length >= 8 && cleanUtr.length <= 22);
 
   const handleCopyUpi = () => {
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(MERCHANT_UPI_ID).catch(() => {});
+      navigator.clipboard.writeText(activeMerchantUpiId).catch(() => {});
     }
     setUpiCopied(true);
     window.setTimeout(() => setUpiCopied(false), 2000);
@@ -64,33 +74,49 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   const bill = useMemo(() => {
     const subtotal = items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0);
-    const baseDelivery = subtotal >= 499 ? 0 : 35;
-    const platformFee = items.length > 0 ? 6 : 0;
-
-    let discount = 0;
-    let deliveryFee = baseDelivery;
-    let appliedCode: string | undefined;
-
-    const promo = PROMO_CODES.find((p) => p.code === selectedPromo);
-    if (promo && subtotal >= promo.minOrder) {
-      appliedCode = promo.code;
-      if (promo.discountType === 'flat') {
-        discount = promo.value;
-      } else if (promo.discountType === 'percent') {
-        discount = Math.min(Math.round((subtotal * promo.value) / 100), promo.maxDiscount ?? 80);
-      } else if (promo.discountType === 'free_delivery') {
-        deliveryFee = 0;
-      }
-    }
-
-    const total = Math.max(0, subtotal + deliveryFee + platformFee + tip - discount);
-    return { subtotal, deliveryFee, platformFee, discount, total, appliedCode };
-  }, [items, selectedPromo, tip]);
+    const baseDelivery = pricingSettings?.deliveryFee ?? 35;
+    const freeThreshold = pricingSettings?.freeDeliveryThreshold ?? 499;
+    const deliveryFee = freeThreshold > 0 && subtotal >= freeThreshold ? 0 : baseDelivery;
+    const platformFee = items.length > 0 ? (pricingSettings?.platformFee ?? 6) : 0;
+    const otherFee = items.length > 0 ? (pricingSettings?.otherFee ?? 0) : 0;
+    const otherFeeLabel = pricingSettings?.otherFeeLabel || 'Packaging & Handling';
+    const discount = 0;
+    const total = Math.max(0, subtotal + deliveryFee + platformFee + otherFee + tip);
+    return { subtotal, deliveryFee, platformFee, otherFee, otherFeeLabel, discount, total };
+  }, [items, tip, pricingSettings]);
 
   const serviceCheck = useMemo(
     () => checkDeliveryServiceability(selectedAddress.lat, selectedAddress.lng, locationSettings),
     [selectedAddress.lat, selectedAddress.lng, locationSettings]
   );
+
+  const upiPaymentUri = useMemo(
+    () =>
+      `upi://pay?pa=${encodeURIComponent(activeMerchantUpiId)}&pn=${encodeURIComponent(MERCHANT_UPI_NAME)}&am=${bill.total}&cu=INR&tn=${encodeURIComponent('ZOvi Order')}`,
+    [activeMerchantUpiId, bill.total]
+  );
+
+  useEffect(() => {
+    if (!isOpen || paymentMethod !== 'UPI' || bill.total <= 0) {
+      setQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(upiPaymentUri, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#0F172A', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, paymentMethod, bill.total, upiPaymentUri]);
 
   if (!isOpen) return null;
 
@@ -214,51 +240,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </div>
               </div>
 
-              {/* Promo Codes */}
-              <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <Tag className="w-4 h-4 text-[#E23744]" />
-                  <h3 className="text-sm font-bold text-[#1C1C1C]">Offers & Coupons</h3>
-                </div>
-                <div className="space-y-2">
-                  {PROMO_CODES.map((promo) => {
-                    const eligible = bill.subtotal >= promo.minOrder;
-                    const active = selectedPromo === promo.code && eligible;
-                    return (
-                      <button
-                        key={promo.code}
-                        type="button"
-                        disabled={!eligible}
-                        onClick={() => setSelectedPromo(active ? '' : promo.code)}
-                        className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center justify-between gap-3 ${
-                          active
-                            ? 'border-[#24963F] bg-emerald-50/70'
-                            : eligible
-                              ? 'border-slate-200 hover:bg-slate-50'
-                              : 'border-slate-100 bg-slate-50/60 opacity-55 cursor-not-allowed'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-extrabold text-[#1C1C1C]">{promo.code}</p>
-                          <p className="text-[11px] text-[#696969] mt-0.5">{promo.title}</p>
-                        </div>
-                        <span className="text-xs font-bold shrink-0 text-[#24963F]">
-                          {active ? (
-                            <span className="inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-4 h-4" /> Applied
-                            </span>
-                          ) : eligible ? (
-                            'Apply'
-                          ) : (
-                            `Add ₹${promo.minOrder - bill.subtotal}`
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               {/* Tip Your Rider */}
               <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
                 <div className="flex items-center justify-between mb-2.5">
@@ -356,14 +337,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 </div>
 
                 {paymentMethod === 'UPI' && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-[11px] font-medium text-[#24963F]">
-                          Pay to {MERCHANT_UPI_NAME}
+                        <p className="text-[11px] font-bold text-[#24963F] flex items-center gap-1">
+                          <QrCode className="w-3.5 h-3.5" />
+                          Scan QR or Pay Direct to Bank Account
                         </p>
-                        <p className="text-sm font-extrabold font-mono text-[#1C1C1C] tracking-tight truncate">
-                          {MERCHANT_UPI_ID}
+                        <p className="text-sm font-extrabold font-mono text-[#1C1C1C] tracking-tight truncate mt-0.5">
+                          {activeMerchantUpiId}
                         </p>
                       </div>
                       <button
@@ -379,41 +361,92 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            Copy UPI ID
+                            Copy UPI
                           </>
                         )}
                       </button>
                     </div>
-                    <a
-                      href={`upi://pay?pa=${encodeURIComponent(MERCHANT_UPI_ID)}&pn=${encodeURIComponent(MERCHANT_UPI_NAME)}&am=${bill.total}&cu=INR&tn=${encodeURIComponent('ZOvi Food Order')}`}
-                      className="w-full min-h-[42px] px-3 rounded-lg bg-[#24963F] hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span className="tabular-nums">Pay ₹{bill.total} via UPI App</span>
-                    </a>
-                    <div className="pt-1 space-y-1">
-                      <label htmlFor="zovi-utr-input" className="block text-[11px] font-bold text-[#1C1C1C]">
-                        UPI Transaction / UTR Reference Number *
-                      </label>
-                      <input
-                        id="zovi-utr-input"
-                        type="text"
-                        maxLength={22}
-                        value={utrNumber}
-                        onChange={(e) => setUtrNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                        placeholder="e.g. 435612349876 (12-digit UTR)"
-                        className="w-full h-10 px-3 rounded-lg bg-white border border-emerald-300 text-xs font-mono font-bold tracking-wide text-[#1C1C1C] placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:border-[#24963F]"
-                      />
-                      <p className="text-[11px] text-[#494949]">
-                        After paying via PhonePe, Google Pay, Paytm, or BHIM, copy the UTR / Ref number above. Admin verifies it before dispatching your rider.
-                      </p>
+
+                    {/* Dynamic Scannable UPI QR Code for Exact Order Total */}
+                    {qrDataUrl && (
+                      <div className="bg-white rounded-xl border border-emerald-200 p-3.5 flex flex-col items-center text-center gap-2">
+                        <img
+                          src={qrDataUrl}
+                          alt={`UPI QR Code to pay ₹${bill.total} to ${activeMerchantUpiId}`}
+                          className="w-44 h-44 rounded-lg border border-slate-100"
+                        />
+                        <div className="space-y-0.5">
+                          <p className="text-xs font-extrabold text-[#1C1C1C] tabular-nums">
+                            Scan &amp; Pay ₹{bill.total}
+                          </p>
+                          <p className="text-[11px] text-[#696969]">
+                            PhonePe · Google Pay · Paytm · BHIM → Bank A/c linked to {activeMerchantUpiId}
+                          </p>
+                        </div>
+                        <div className="w-full grid grid-cols-2 gap-2 pt-1">
+                          <a
+                            href={upiPaymentUri}
+                            className="min-h-[40px] px-3 rounded-lg bg-[#24963F] hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span className="tabular-nums">Pay via App</span>
+                          </a>
+                          <a
+                            href={qrDataUrl}
+                            download={`ZOvi-UPI-QR-Rs${bill.total}.png`}
+                            className="min-h-[40px] px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[#1C1C1C] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Save QR</span>
+                          </a>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 pt-0.5">
+                      <div>
+                        <label htmlFor="zovi-customer-upi-input" className="block text-[11px] font-semibold text-[#1C1C1C] mb-1">
+                          Your UPI ID (optional, e.g. name@okaxis)
+                        </label>
+                        <input
+                          id="zovi-customer-upi-input"
+                          type="text"
+                          value={customerUpiId}
+                          onChange={(e) => setCustomerUpiId(e.target.value.trim().toLowerCase())}
+                          placeholder="e.g. 9876543210@ybl or name@okicici"
+                          className="w-full h-10 px-3 rounded-lg bg-white border border-emerald-200 text-xs font-mono text-[#1C1C1C] placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:border-[#24963F]"
+                        />
+                        {!isCustomerUpiValid && (
+                          <p className="text-[11px] text-[#DC2626] mt-0.5">
+                            Enter a valid UPI ID (example: name@ybl) or leave blank.
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label htmlFor="zovi-utr-input" className="block text-[11px] font-bold text-[#1C1C1C] mb-1">
+                          UPI Transaction / UTR Reference Number *
+                        </label>
+                        <input
+                          id="zovi-utr-input"
+                          type="text"
+                          maxLength={22}
+                          value={utrNumber}
+                          onChange={(e) => setUtrNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                          placeholder="e.g. 435612349876 (12-digit UTR)"
+                          className="w-full h-10 px-3 rounded-lg bg-white border border-emerald-300 text-xs font-mono font-bold tracking-wide text-[#1C1C1C] placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:border-[#24963F]"
+                        />
+                        <p className="text-[11px] text-[#494949] mt-1">
+                          Payment goes straight to bank account ({activeMerchantUpiId}). Enter UTR after paying so Admin verifies &amp; dispatches immediately.
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}
 
                 {paymentMethod === 'Card' && (
                   <p className="text-[11px] text-[#696969] bg-slate-50 border border-slate-200 rounded-xl p-3">
-                    Online card verification is confirmed by ZOvi Admin before rider dispatch. For instant confirmation, choose UPI (8050006069@upi).
+                    Online card verification is confirmed by ZOvi Admin before rider dispatch. For instant bank UPI transfer &amp; QR, choose UPI ({activeMerchantUpiId}).
                   </p>
                 )}
               </div>
@@ -439,16 +472,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <span>Platform Fee</span>
                   <span className="tabular-nums font-medium">₹{bill.platformFee}</span>
                 </div>
+                {bill.otherFee > 0 && (
+                  <div className="flex justify-between text-[#494949]">
+                    <span>{bill.otherFeeLabel}</span>
+                    <span className="tabular-nums font-medium">₹{bill.otherFee}</span>
+                  </div>
+                )}
                 {tip > 0 && (
                   <div className="flex justify-between text-[#494949]">
                     <span>Delivery Partner Tip</span>
                     <span className="tabular-nums font-medium">₹{tip}</span>
-                  </div>
-                )}
-                {bill.discount > 0 && (
-                  <div className="flex justify-between text-[#24963F] font-semibold">
-                    <span>Promo Discount ({bill.appliedCode})</span>
-                    <span className="tabular-nums">-₹{bill.discount}</span>
                   </div>
                 )}
                 <div className="pt-2 border-t border-slate-100 flex justify-between text-sm font-extrabold text-[#1C1C1C]">
@@ -475,7 +508,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
               <button
                 type="button"
-                disabled={user !== null && (!serviceCheck.serviceable || !isUtrValid)}
+                disabled={user !== null && (!serviceCheck.serviceable || !isUtrValid || !isCustomerUpiValid)}
                 onClick={() => {
                   if (!user) {
                     onRequireLogin();
@@ -485,16 +518,16 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     onOpenAddressModal();
                     return;
                   }
-                  if (!isUtrValid) return;
+                  if (!isUtrValid || !isCustomerUpiValid) return;
                   onPlaceOrder({
-                    promoCode: bill.appliedCode,
-                    discount: bill.discount,
+                    discount: 0,
                     deliveryFee: bill.deliveryFee,
                     platformFee: bill.platformFee,
                     tip,
                     total: bill.total,
                     paymentMethod,
                     utrNumber: paymentMethod === 'UPI' ? cleanUtr : undefined,
+                    customerUpiId: paymentMethod === 'UPI' && cleanCustomerUpi ? cleanCustomerUpi : undefined,
                     instructions,
                   });
                 }}

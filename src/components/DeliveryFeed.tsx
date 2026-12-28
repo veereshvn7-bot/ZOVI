@@ -164,7 +164,7 @@ export const DeliveryFeed: React.FC<DeliveryFeedProps> = ({
                 Hot meals delivered in 25 minutes or less.
               </h1>
               <p className="mt-2 text-sm text-slate-300 max-w-lg">
-                Save flat ₹100 on your first royal biryani or butter chicken order above ₹299 with code <strong className="text-white">ZOVI100</strong>.
+                Freshly prepared royal biryani, curries, and local favorites delivered fast to your doorstep.
               </p>
               <div className="mt-5 flex flex-wrap items-center gap-3">
                 <button

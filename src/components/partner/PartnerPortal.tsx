@@ -10,6 +10,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MessageCircle,
   Navigation,
   PackageCheck,
   Phone,
@@ -26,6 +27,11 @@ import {
   stopZoviRingLoop,
   unlockZoviAudio,
 } from '../../utils/zoviSound';
+import {
+  buildWhatsAppDeepLink,
+  formatLocationMapUrl,
+  formatOrderWhatsAppMessage,
+} from '../../utils/whatsapp';
 import { PortalFooterLinks } from '../PortalFooterLinks';
 
 interface PartnerPortalProps {
@@ -61,6 +67,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
   const [availableOrders, setAvailableOrders] = useState<OrderRecord[]>([]);
   const [activeOrders, setActiveOrders] = useState<OrderRecord[]>([]);
   const [completedOrders, setCompletedOrders] = useState<OrderRecord[]>([]);
+  const [riderBasePayout, setRiderBasePayout] = useState<number>(30);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -156,6 +163,9 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
       if (res.ok && data.ok) {
         const nextAvailable: OrderRecord[] = data.available || [];
         setRider(data.rider);
+        if (typeof data.riderBasePayout === 'number' && Number.isFinite(data.riderBasePayout)) {
+          setRiderBasePayout(data.riderBasePayout);
+        }
         setAvailableOrders(nextAvailable);
         setActiveOrders(data.active || []);
         setCompletedOrders(data.completed || []);
@@ -974,6 +984,9 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
             <p className="text-xl font-extrabold text-[#16A34A] tabular-nums mt-0.5">
               ₹{rider.totalEarnings}
             </p>
+            <p className="text-[10px] font-semibold text-slate-500 mt-0.5 tabular-nums">
+              ₹{riderBasePayout} / trip base
+            </p>
           </div>
           <div className="bg-white rounded-2xl border border-slate-200 p-4">
             <p className="text-[11px] font-medium text-slate-500">Trips Done</p>
@@ -1021,7 +1034,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
                 </h2>
 
                 {activeOrders.map((o) => {
-                  const payout = o.riderPayout ?? 35 + o.tip;
+                  const payout = o.riderPayout ?? riderBasePayout + o.tip;
                   return (
                     <div
                       key={o.id}
@@ -1085,6 +1098,29 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
                             Call Customer
                           </a>
                         )}
+                        {o.customerPhone && (
+                          <a
+                            href={buildWhatsAppDeepLink(
+                              o.customerPhone,
+                              formatOrderWhatsAppMessage(o)
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[48px] px-4 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-[#16A34A] flex items-center justify-center gap-2 shrink-0"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            WhatsApp Customer
+                          </a>
+                        )}
+                        <a
+                          href={formatLocationMapUrl(o.address)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[48px] px-4 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-bold text-[#1C1C1C] flex items-center justify-center gap-2 shrink-0"
+                        >
+                          <Navigation className="w-4 h-4 text-[#E23744]" />
+                          Map
+                        </a>
 
                         {o.stage !== 'on_the_way' ? (
                           <button
@@ -1136,7 +1172,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {availableOrders.map((o) => {
-                    const payout = o.riderPayout ?? 35 + o.tip;
+                    const payout = o.riderPayout ?? riderBasePayout + o.tip;
                     return (
                       <div key={o.id} className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
                         <div className="flex items-start justify-between gap-2">
@@ -1190,7 +1226,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({ onNavigatePortal }
             ) : (
               <div className="divide-y divide-slate-100">
                 {completedOrders.map((o) => {
-                  const payout = o.riderPayout ?? 35 + o.tip;
+                  const payout = o.riderPayout ?? riderBasePayout + o.tip;
                   return (
                     <div key={o.id} className="p-4 flex items-center justify-between gap-3 text-xs">
                       <div>
